@@ -1,88 +1,199 @@
-import ApplicationServices
+@preconcurrency import ApplicationServices
+@preconcurrency import AppKit
 import Foundation
+import SwiftUI
 
-struct Config {
-    var logPath: String = NSString(string: "~/mouse-touches.jsonl").expandingTildeInPath
-    var includeMoves = true
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
 }
 
-func parseArgs() -> Config {
-    var config = Config()
-    var args = CommandLine.arguments.dropFirst().makeIterator()
 
-    while let arg = args.next() {
-        switch arg {
-        case "--log":
-            if let path = args.next() {
-                config.logPath = NSString(string: path).expandingTildeInPath
-            }
-        case "--no-moves":
-            config.includeMoves = false
-        case "--help", "-h":
-            print("""
-            mouseycounter — log global mouse activity to JSONL
+struct MouseRecord: Codable, Identifiable, Sendable {
+    let id = UUID()
+    let timestamp: Date
+    let type: String
+    let x: Int
+    let y: Int
+    let appName: String?
+    let bundleId: String?
+    let windowTitle: String?
 
-            Usage:
-              mouseycounter [--log ~/mouse-touches.jsonl] [--no-moves]
+    enum CodingKeys: String, CodingKey {
+        case timestamp, type, x, y, appName, bundleId, windowTitle
+    }
+}
 
-            Notes:
-              macOS may prompt you to grant Accessibility/Input Monitoring access.
-              Default log: ~/mouse-touches.jsonl
-            """)
-            exit(0)
-        default:
-            fputs("Unknown argument: \(arg)\n", stderr)
-            exit(2)
+
+final class StatsStore: ObservableObject {
+    @Published var totalToday = 0
+    @Published var byHour = Array(repeating: 0, count: 24)
+    @Published var latestContext = "No mouse touches yet"
+
+    private let calendar = Calendar.current
+
+    func loadExisting(from path: String) {
+        guard let text = try? String(contentsOfFile: path) else { return }
+        for line in text.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let ts = obj["timestamp"] as? String,
+                  let date = ISO8601DateFormatter().date(from: ts)
+            else { continue }
+            add(date: date, app: obj["appName"] as? String, title: obj["windowTitle"] as? String)
         }
     }
 
-    return config
+    func add(record: MouseRecord) {
+        add(date: record.timestamp, app: record.appName, title: record.windowTitle)
+    }
+
+    private func add(date: Date, app: String?, title: String?) {
+        guard calendar.isDateInToday(date) else { return }
+        totalToday += 1
+        byHour[calendar.component(.hour, from: date)] += 1
+
+        let appPart = app?.isEmpty == false ? app! : "Unknown app"
+        if let title, !title.isEmpty {
+            latestContext = "\(appPart) — \(title)"
+        } else {
+            latestContext = appPart
+        }
+    }
 }
 
-final class Logger {
+final class JSONLLogger {
     private let handle: FileHandle
-    private let encoder = JSONEncoder()
-    private let isoFormatter = ISO8601DateFormatter()
+    private let queue = DispatchQueue(label: "mouseycounter.logger")
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }()
 
     init(path: String) throws {
         let url = URL(fileURLWithPath: path)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: path) {
             FileManager.default.createFile(atPath: path, contents: nil)
         }
-
         handle = try FileHandle(forWritingTo: url)
         try handle.seekToEnd()
     }
 
-    deinit {
-        try? handle.close()
+    deinit { try? handle.close() }
+
+    func write(_ record: MouseRecord) {
+        queue.async { [encoder, handle] in
+            guard let data = try? encoder.encode(record), let newline = "\n".data(using: .utf8) else { return }
+            try? handle.write(contentsOf: data)
+            try? handle.write(contentsOf: newline)
+        }
+    }
+}
+
+
+final class MouseActionClassifier {
+    private var lastScrollAt: Date?
+    private var isDragging = false
+    private let scrollSessionGap: TimeInterval = 0.75
+
+    func actionName(for eventType: CGEventType, now: Date = Date()) -> String? {
+        switch eventType {
+        case .leftMouseDown:
+            return "left_click"
+        case .rightMouseDown:
+            return "right_click"
+        case .otherMouseDown:
+            return "other_click"
+        case .scrollWheel:
+            defer { lastScrollAt = now }
+            if let lastScrollAt, now.timeIntervalSince(lastScrollAt) < scrollSessionGap {
+                return nil
+            }
+            return "scroll"
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            if isDragging { return nil }
+            isDragging = true
+            return "drag"
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            isDragging = false
+            return nil
+        default:
+            return nil
+        }
+    }
+}
+
+final class MouseMonitor {
+    private let logger: JSONLLogger
+    private let stats: StatsStore
+    private let classifier = MouseActionClassifier()
+    private var eventTap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+
+    init(logger: JSONLLogger, stats: StatsStore) {
+        self.logger = logger
+        self.stats = stats
     }
 
-    func write(type: String, event: CGEvent) {
-        let location = event.location
-        let record: [String: Any] = [
-            "timestamp": isoFormatter.string(from: Date()),
-            "type": type,
-            "x": Int(location.x.rounded()),
-            "y": Int(location.y.rounded())
+    func start(includeMoves: Bool = true) {
+        let accessOptions = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(accessOptions)
+
+        var mask = CGEventMask(0)
+        let eventTypes: [CGEventType] = [
+            .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+            .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged,
+            .otherMouseDragged, .scrollWheel
         ]
 
-        guard
-            let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]),
-            let newline = "\n".data(using: .utf8)
-        else { return }
+        for type in eventTypes { mask |= 1 << type.rawValue }
 
-        do {
-            try handle.write(contentsOf: data)
-            try handle.write(contentsOf: newline)
-        } catch {
-            fputs("Failed writing log: \(error)\n", stderr)
+        let callback: CGEventTapCallBack = { _, eventType, event, userInfo in
+            guard let userInfo else { return Unmanaged.passUnretained(event) }
+            let monitor = Unmanaged<MouseMonitor>.fromOpaque(userInfo).takeUnretainedValue()
+            monitor.handle(eventType: eventType, event: event)
+            return Unmanaged.passUnretained(event)
         }
+
+        eventTap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
+        )
+
+        guard let eventTap else { return }
+        runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0)
+        if let runLoopSource {
+            CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        }
+        CGEvent.tapEnable(tap: eventTap, enable: true)
+    }
+
+    private func handle(eventType: CGEventType, event: CGEvent) {
+        let now = Date()
+        guard let actionName = classifier.actionName(for: eventType, now: now) else { return }
+        let location = event.location
+        let context = currentContext()
+        let record = MouseRecord(
+            timestamp: now,
+            type: actionName,
+            x: Int(location.x.rounded()),
+            y: Int(location.y.rounded()),
+            appName: context.appName,
+            bundleId: context.bundleId,
+            windowTitle: context.windowTitle
+        )
+
+        logger.write(record)
+        Task {  [stats] in stats.add(record: record) }
     }
 }
 
@@ -103,63 +214,101 @@ func eventName(_ type: CGEventType) -> String? {
     }
 }
 
-let config = parseArgs()
-let logger: Logger
+func currentContext() -> (appName: String?, bundleId: String?, windowTitle: String?) {
+    guard let app = NSWorkspace.shared.frontmostApplication else { return (nil, nil, nil) }
+    var title: String?
 
-do {
-    logger = try Logger(path: config.logPath)
-} catch {
-    fputs("Could not open log at \(config.logPath): \(error)\n", stderr)
-    exit(1)
-}
-
-let accessOptions = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-if !AXIsProcessTrustedWithOptions(accessOptions) {
-    print("Please grant Accessibility permission, then restart mouseycounter.")
-}
-
-var mask = CGEventMask(0)
-let types: [CGEventType] = [
-    .leftMouseDown, .leftMouseUp,
-    .rightMouseDown, .rightMouseUp,
-    .otherMouseDown, .otherMouseUp,
-    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-    .scrollWheel
-] + (config.includeMoves ? [.mouseMoved] : [])
-
-for type in types {
-    mask |= 1 << type.rawValue
-}
-
-let callback: CGEventTapCallBack = { _, eventType, event, userInfo in
-    guard let userInfo else { return Unmanaged.passUnretained(event) }
-    let logger = Unmanaged<Logger>.fromOpaque(userInfo).takeUnretainedValue()
-
-    if let name = eventName(eventType) {
-        logger.write(type: name, event: event)
+    let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    var focusedWindow: CFTypeRef?
+    if AXUIElementCopyAttributeValue(appElement, "AXFocusedWindow" as CFString, &focusedWindow) == .success,
+       let focusedWindow {
+        var windowTitle: CFTypeRef?
+        if AXUIElementCopyAttributeValue(focusedWindow as! AXUIElement, "AXTitle" as CFString, &windowTitle) == .success {
+            title = windowTitle as? String
+        }
     }
 
-    return Unmanaged.passUnretained(event)
+    return (app.localizedName, app.bundleIdentifier, title)
 }
 
-let loggerPointer = Unmanaged.passUnretained(logger).toOpaque()
+struct ContentView: View {
+    @ObservedObject var stats: StatsStore
+    let logPath: String
 
-guard let eventTap = CGEvent.tapCreate(
-    tap: .cgSessionEventTap,
-    place: .headInsertEventTap,
-    options: .listenOnly,
-    eventsOfInterest: mask,
-    callback: callback,
-    userInfo: loggerPointer
-) else {
-    fputs("Could not create event tap. Check Accessibility/Input Monitoring permissions.\n", stderr)
-    exit(1)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Mouse actions today")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                Text("\(stats.totalToday)")
+                    .font(.system(size: 64, weight: .semibold, design: .rounded))
+            }
+
+            HourGraph(values: stats.byHour)
+                .frame(height: 120)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Latest context")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                Text(stats.latestContext)
+                    .lineLimit(2)
+            }
+
+            Text(logPath)
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(24)
+        .frame(width: 520, height: 360)
+    }
 }
 
-let runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0)
-CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
-CGEvent.tapEnable(tap: eventTap, enable: true)
+struct HourGraph: View {
+    let values: [Int]
+    private var maxValue: Int { max(values.max() ?? 1, 1) }
 
-print("Logging mouse activity to \(config.logPath)")
-print("Press Ctrl+C to stop.")
-CFRunLoopRun()
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 5) {
+            ForEach(0..<24, id: \.self) { hour in
+                VStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(.blue.gradient)
+                        .frame(height: max(3, CGFloat(values[hour]) / CGFloat(maxValue) * 92))
+                    if hour % 4 == 0 {
+                        Text("\(hour)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(" ").font(.caption2)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@main
+struct MouseyCounterApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var stats: StatsStore
+    private let logPath = NSString(string: "~/mouse-touches.jsonl").expandingTildeInPath
+    private let monitor: MouseMonitor
+
+    init() {
+        let stats = StatsStore()
+        _stats = StateObject(wrappedValue: stats)
+        stats.loadExisting(from: logPath)
+
+        let logger = try! JSONLLogger(path: logPath)
+        monitor = MouseMonitor(logger: logger, stats: stats)
+        monitor.start(includeMoves: false)
+    }
+
+    var body: some Scene {
+        WindowGroup("MouseyCounter") {
+            ContentView(stats: stats, logPath: logPath)
+        }
+    }
+}

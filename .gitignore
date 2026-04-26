@@ -24,3 +24,6 @@ mouse-touches*.jsonl
 *.tmp
 *.swp
 *~
+
+# Packaged app output
+dist/
