@@ -3,7 +3,7 @@ set -euo pipefail
 
 APP_NAME="MouseyCounter"
 BUNDLE_ID="local.mouseycounter.app"
-SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+SIGN_IDENTITY="${SIGN_IDENTITY:-MouseyCounter Local}"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_DIR="$ROOT_DIR/dist/$APP_NAME.app"
 CONTENTS="$APP_DIR/Contents"
@@ -44,9 +44,8 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 PLIST
 
 # Sign so macOS treats it like a normal local app.
-# Default is ad-hoc signing (`-`). For more stable macOS permissions across
-# reinstalls, create a local signing certificate and run with:
-#   SIGN_IDENTITY="MouseyCounter Local" ./scripts/build-app.sh
+# Default is the local certificate created by scripts/create-local-signing-cert.sh.
+# Override with SIGN_IDENTITY=- for ad-hoc signing, or any other codesigning identity.
 codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR" >/dev/null
 
 echo "Built: $APP_DIR"

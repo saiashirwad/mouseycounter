@@ -69,11 +69,7 @@ This rebuilds the app bundle and updates `/Applications/MouseyCounter.app` in pl
 
 macOS privacy permissions are tied to the app's code identity. The default scripts use ad-hoc signing, which is simple but may cause Accessibility/Input Monitoring prompts after reinstalling.
 
-For more stable permissions, sign with a consistent local certificate:
-
-```sh
-SIGN_IDENTITY="MouseyCounter Local" ./scripts/install-app.sh
-```
+For more stable permissions, the scripts default to signing with a consistent local certificate named `MouseyCounter Local`.
 
 If you do not have that certificate yet, either create a self-signed "Code Signing" certificate in Keychain Access named `MouseyCounter Local`, or run:
 
@@ -81,8 +77,14 @@ If you do not have that certificate yet, either create a self-signed "Code Signi
 ./scripts/create-local-signing-cert.sh
 ```
 
-Then install with:
+Then install normally:
 
 ```sh
-SIGN_IDENTITY="MouseyCounter Local" ./scripts/install-app.sh
+./scripts/install-app.sh
+```
+
+To force ad-hoc signing instead:
+
+```sh
+SIGN_IDENTITY=- ./scripts/install-app.sh
 ```
