@@ -55,13 +55,38 @@ final class StatsStore: ObservableObject {
         totalToday += 1
         byHour[calendar.component(.hour, from: date)] += 1
 
-        let appPart = app?.isEmpty == false ? app! : "Unknown app"
-        if let title, !title.isEmpty {
+        let appPart = humanReadableContextName(app) ?? "Unknown app"
+        if let title = humanReadableContextName(title) {
             latestContext = "\(appPart) — \(title)"
         } else {
             latestContext = appPart
         }
     }
+}
+
+func humanReadableContextName(_ rawValue: String?) -> String? {
+    guard let rawValue else { return nil }
+    let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+
+    let spaced = trimmed
+        .replacingOccurrences(
+            of: "(?<=[a-z0-9])(?=[A-Z])",
+            with: " ",
+            options: .regularExpression
+        )
+        .replacingOccurrences(of: "_", with: " ")
+        .replacingOccurrences(of: "-", with: " ")
+
+    return spaced
+        .split(separator: " ")
+        .map { word in
+            if word.allSatisfy({ $0.isUppercase || $0.isNumber }) {
+                return String(word)
+            }
+            return word.prefix(1).uppercased() + word.dropFirst()
+        }
+        .joined(separator: " ")
 }
 
 final class JSONLLogger {

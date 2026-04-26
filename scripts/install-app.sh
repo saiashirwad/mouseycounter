@@ -9,12 +9,12 @@ TARGET_APP="/Applications/$APP_NAME.app"
 "$ROOT_DIR/scripts/build-app.sh"
 
 if [[ -d "$TARGET_APP" ]]; then
-  echo "Removing existing $TARGET_APP"
-  rm -rf "$TARGET_APP"
+  echo "Updating existing $TARGET_APP in place"
+  rsync -a --delete "$BUILT_APP/" "$TARGET_APP/"
+else
+  echo "Installing $BUILT_APP -> $TARGET_APP"
+  cp -R "$BUILT_APP" "$TARGET_APP"
 fi
-
-echo "Installing $BUILT_APP -> $TARGET_APP"
-cp -R "$BUILT_APP" "$TARGET_APP"
 
 echo "Installed: $TARGET_APP"
 echo "If macOS permissions stop working, re-grant Accessibility/Input Monitoring for $TARGET_APP."
