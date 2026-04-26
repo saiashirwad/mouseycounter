@@ -39,6 +39,8 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <string>13.0</string>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
+  <key>LSUIElement</key>
+  <true/>
 </dict>
 </plist>
 PLIST
@@ -46,6 +48,12 @@ PLIST
 # Sign so macOS treats it like a normal local app.
 # Default is the local certificate created by scripts/create-local-signing-cert.sh.
 # Override with SIGN_IDENTITY=- for ad-hoc signing, or any other codesigning identity.
+if [[ "$SIGN_IDENTITY" != "-" ]] && ! security find-identity -v -p codesigning | grep -F "$SIGN_IDENTITY" >/dev/null; then
+  echo "Missing valid code-signing identity: $SIGN_IDENTITY" >&2
+  echo "Run: ./scripts/create-local-signing-cert.sh" >&2
+  echo "Or use ad-hoc signing: SIGN_IDENTITY=- $0" >&2
+  exit 1
+fi
 codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR" >/dev/null
 
 echo "Built: $APP_DIR"

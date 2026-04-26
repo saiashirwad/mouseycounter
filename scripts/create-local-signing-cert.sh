@@ -11,10 +11,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if security find-certificate -c "$CERT_NAME" "$KEYCHAIN" >/dev/null 2>&1; then
-  echo "Certificate already exists: $CERT_NAME"
-  security find-identity -v -p codesigning | grep -F "$CERT_NAME" || true
+if security find-identity -v -p codesigning | grep -F "$CERT_NAME" >/dev/null 2>&1; then
+  echo "Valid code-signing identity already exists: $CERT_NAME"
+  security find-identity -v -p codesigning | grep -F "$CERT_NAME"
   exit 0
+fi
+
+if security find-certificate -c "$CERT_NAME" "$KEYCHAIN" >/dev/null 2>&1; then
+  echo "Found an existing certificate named '$CERT_NAME', but it is not a valid code-signing identity."
+  echo "Deleting it and recreating it. You may be prompted for your macOS password."
+  security delete-certificate -c "$CERT_NAME" "$KEYCHAIN" >/dev/null 2>&1 || true
 fi
 
 cat > "$WORK_DIR/cert.conf" <<CONF
@@ -29,7 +35,7 @@ x509_extensions = ext
 CN = $CERT_NAME
 
 [ ext ]
-basicConstraints = critical, CA:false
+basicConstraints = critical, CA:true
 keyUsage = critical, digitalSignature
 extendedKeyUsage = codeSigning
 subjectKeyIdentifier = hash
@@ -61,25 +67,20 @@ security import "$WORK_DIR/cert.p12" \
   -T /usr/bin/codesign >/dev/null
 
 # Let codesign access the imported private key without a GUI prompt on each build.
-security set-key-partition-list \
-  -S apple-tool:,apple:,codesign: \
-  -s \
-  -k "$(security find-generic-password -wa login 2>/dev/null || true)" \
-  "$KEYCHAIN" >/dev/null 2>&1 || true
-
 # Trust the self-signed certificate for code signing. This may prompt for your password.
 security add-trusted-cert \
   -d \
   -r trustRoot \
   -p codeSign \
   -k "$KEYCHAIN" \
-  "$WORK_DIR/cert.crt" >/dev/null 2>&1 || true
+  "$WORK_DIR/cert.crt"
 
 echo "Created local code-signing certificate: $CERT_NAME"
 echo
 security find-identity -v -p codesigning | grep -F "$CERT_NAME" || {
-  echo "Note: certificate was imported, but it did not appear in codesigning identities yet."
-  echo "Try opening Keychain Access once, or run: security find-identity -v -p codesigning"
+  echo "ERROR: certificate was imported, but it is still not a valid codesigning identity."
+  echo "Check Keychain Access > login > My Certificates and make sure '$CERT_NAME' has a private key and is trusted."
+  exit 1
 }
 echo
 echo "Now install with:"

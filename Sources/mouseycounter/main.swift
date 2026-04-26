@@ -5,8 +5,7 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.setActivationPolicy(.accessory)
     }
 }
 
@@ -166,8 +165,10 @@ final class MouseMonitor {
     }
 
     func start(includeMoves: Bool = true) {
-        let accessOptions = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(accessOptions)
+        if !AXIsProcessTrusted() {
+            let accessOptions = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(accessOptions)
+        }
 
         var mask = CGEventMask(0)
         let eventTypes: [CGEventType] = [
@@ -281,12 +282,27 @@ struct ContentView: View {
                     .lineLimit(2)
             }
 
+            HStack(spacing: 10) {
+                Button("Open Log") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: logPath))
+                }
+
+                Button("Quit") {
+                    NSApp.terminate(nil)
+                }
+                .keyboardShortcut("q")
+
+                Spacer()
+            }
+
             Text(logPath)
                 .font(.caption)
                 .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
         .padding(24)
-        .frame(width: 520, height: 360)
+        .frame(width: 420, height: 340, alignment: .topLeading)
     }
 }
 
@@ -295,7 +311,7 @@ struct HourGraph: View {
     private var maxValue: Int { max(values.max() ?? 1, 1) }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 5) {
+        HStack(alignment: .bottom, spacing: 7) {
             ForEach(0..<24, id: \.self) { hour in
                 VStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 3)
@@ -305,8 +321,10 @@ struct HourGraph: View {
                         Text("\(hour)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .frame(width: 18)
                     } else {
-                        Text(" ").font(.caption2)
+                        Text(" ").font(.caption2).frame(width: 18)
                     }
                 }
             }
@@ -332,8 +350,11 @@ struct MouseyCounterApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("MouseyCounter") {
+        MenuBarExtra {
             ContentView(stats: stats, logPath: logPath)
+        } label: {
+            Label("\(stats.totalToday)", systemImage: "computermouse")
         }
+        .menuBarExtraStyle(.window)
     }
 }

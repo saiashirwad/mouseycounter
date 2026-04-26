@@ -1,6 +1,6 @@
 # mouseycounter
 
-Tiny macOS app that logs mouse actions and shows a simple counter + hourly graph.
+Tiny macOS menu bar app that logs mouse actions and shows a simple counter + hourly graph.
 
 ## Run
 
@@ -20,7 +20,7 @@ New log lines include the foreground app and focused window title when macOS all
 {"timestamp":"2026-04-26T...Z","type":"left_down","x":123,"y":456,"appName":"Safari","bundleId":"com.apple.Safari","windowTitle":"Example Page"}
 ```
 
-The UI shows:
+The menu bar popover shows:
 
 - today's mouse-action count
 - a simple hourly bar graph
@@ -55,7 +55,7 @@ This creates:
 dist/MouseyCounter.app
 ```
 
-You can drag that app into `/Applications`.
+You can drag that app into `/Applications`. It runs as a menu bar app without a Dock icon.
 
 ## Rebuild and install to Applications
 
